@@ -12,8 +12,9 @@ RUN npm ci
 # 复制源代码
 COPY . .
 
-# 构建应用
-RUN npm run build
+# 构建应用（CI 低内存分阶段构建：先关压缩构建，再由独立 esbuild 进程压缩；峰值内存两阶段不叠加）
+ENV CI_BUILD_LITE=1
+RUN NODE_OPTIONS="--max-old-space-size=512" npm run build && npm run build:minify
 
 # 生产阶段
 FROM node:20-alpine  AS runner
