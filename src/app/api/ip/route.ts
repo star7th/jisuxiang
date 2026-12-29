@@ -375,6 +375,17 @@ function markIP2LocationFailed(): void {
   ip2locationFailedAt = Date.now();
 }
 
+// 冷却剩余秒数，供 Retry-After 使用
+function ip2LocationRetryAfterSeconds(): number {
+  const remaining = IP2LOCATION_FAILURE_TTL_MS - (Date.now() - ip2locationFailedAt);
+  return Math.max(1, Math.ceil(remaining / 1000));
+}
+
+// 只有真正的服务端故障才值得全局冷却；400 这类输入错误可能是伪造请求，不打冷
+function isIP2LocationServiceFault(status: number): boolean {
+  return status >= 500 || status === 429 || status === 401 || status === 403;
+}
+
 function getIP2LocationCached(ip: string): Record<string, unknown> | null {
   const cached = ip2locationCache.get(ip);
   if (!cached || Date.now() - cached.timestamp > 60 * 60 * 1000) return null;
@@ -403,7 +414,7 @@ async function getIP2LocationResult(ip: string, checkSelf: boolean): Promise<Nex
     console.log('IP2Location 处于失败冷却期，跳过请求');
     return NextResponse.json(
       { error: 'IP2Location 暂时不可用，请稍后再试' },
-      { status: 503, headers: { 'Retry-After': String(Math.ceil(IP2LOCATION_FAILURE_TTL_MS / 1000)) } }
+      { status: 503, headers: { 'Retry-After': String(ip2LocationRetryAfterSeconds()) } }
     );
   }
 
@@ -415,7 +426,14 @@ async function getIP2LocationResult(ip: string, checkSelf: boolean): Promise<Nex
     });
     if (!response.ok) {
       console.error(`IP2Location response status: ${response.status}`);
-      markIP2LocationFailed();
+      // 服务端故障/限流/鉴权类才全局冷却并回 503；400 等输入错误只回 502，不打冷
+      if (isIP2LocationServiceFault(response.status)) {
+        markIP2LocationFailed();
+        return NextResponse.json(
+          { error: 'IP2Location 暂时不可用，请稍后再试' },
+          { status: 503, headers: { 'Retry-After': String(ip2LocationRetryAfterSeconds()) } }
+        );
+      }
       return NextResponse.json({ error: 'IP2Location 查询失败' }, { status: 502 });
     }
     const data: unknown = await response.json();
@@ -426,10 +444,13 @@ async function getIP2LocationResult(ip: string, checkSelf: boolean): Promise<Nex
     }
     setIP2LocationCache(ip, data);
     return NextResponse.json({ data, source: IP2LOCATION_SOURCE, requestType });
-  } catch {
-    console.error('IP2Location 查询失败');
+  } catch (err) {
+    console.error('IP2Location 查询失败:', err);
     markIP2LocationFailed();
-    return NextResponse.json({ error: 'IP2Location 查询失败' }, { status: 502 });
+    return NextResponse.json(
+      { error: 'IP2Location 暂时不可用，请稍后再试' },
+      { status: 503, headers: { 'Retry-After': String(ip2LocationRetryAfterSeconds()) } }
+    );
   }
 }
 
@@ -479,8 +500,8 @@ export async function GET(request: NextRequest) {
   if (checkSelf) {
     ip = clientIp;
     console.log(`自查询模式，使用客户端IP: ${ip}`);
-    if (!ip || ip === '127.0.0.1' || ip === 'localhost') {
-      // 无法获取客户端IP，返回错误
+    if (!ip || !SECURITY_CONFIG.ipRegex.test(ip) || ip === '127.0.0.1' || ip === 'localhost') {
+      // 无法获取有效的客户端IP，返回错误（不进入任何上游查询与冷却）
       console.log('无法获取有效的客户端IP');
       return NextResponse.json(
         { 
@@ -660,9 +681,13 @@ export async function GET(request: NextRequest) {
               continue; // 尝试下一个API源
             }
             
-            // 更新缓存（IP2Location 写独立缓存，保持上游原始数据，不混入通用缓存）
+            // 更新缓存：IP2Location 成功结果除写独立缓存外，自动模式也写通用缓存，
+            // 避免后续请求每次都要把前序源跑一遍才能轮到它
             if (isIP2Location) {
               setIP2LocationCache(ip, data as Record<string, unknown>);
+              if (source === 'auto') {
+                updateIpCache(ip, { ...data as Record<string, unknown>, source: apiSource.name });
+              }
             } else if (data && typeof data === 'object') {
               updateIpCache(ip, { ...data as Record<string, unknown>, source: apiSource.name });
             } else {
