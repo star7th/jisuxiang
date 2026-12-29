@@ -55,7 +55,8 @@ export const ipLookupZh = {
     ipcn: 'IP.CN',
     ipapi: 'ip-api.com',
     baidu: '百度IP',
-    meitu: '美图IP'
+    meitu: '美图IP',
+    ip2location: 'IP2Location'
   },
   console_errors: {
     pconline: '太平洋电脑网数据解析错误',

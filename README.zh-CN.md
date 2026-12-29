@@ -134,6 +134,12 @@ jisuxiang/
 4. 推送到分支 (`git push origin feature/amazing-feature`)
 5. 打开Pull Request
 
+## IP 查询配置
+
+IP 地址查询工具在自动模式下会将 IP2Location.io 作为备用数据源，查询页面也会同时请求该数据源。所有请求均由服务器发送。
+
+可以通过可选的 `IP2LOCATION_API_KEY` 环境变量设置 [IP2Location.io](https://www.ip2location.io/) API 密钥。未设置密钥时，每天最多可查询 1,000 次。使用 Docker 时，可在 `docker run` 中添加 `-e IP2LOCATION_API_KEY=your_key`。指定 IP2Location 的查询结果会缓存一小时。
+
 ## 📄 许可证
 
 本项目基于Apache License 2.0许可 - 详情请查看 [LICENSE](LICENSE) 文件。
