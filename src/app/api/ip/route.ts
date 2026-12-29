@@ -78,6 +78,11 @@ const API_SOURCES = [
     name: 'IPGeolocation',
     url: 'https://api.ipgeolocation.io/ipgeo?apiKey=free&ip={ip}',
     encoding: 'utf-8'
+  },
+  {
+    name: 'IP2Location',
+    url: 'https://api.ip2location.io/?ip={ip}',
+    encoding: 'utf-8'
   }
 ];
 
@@ -321,6 +326,64 @@ function updateIpCache(ip: string, data: Record<string, unknown>): void {
   }
 }
 
+// IP2Location.io 使用独立缓存，避免并行查询时返回其他数据源的结果
+const ip2locationCache = new Map<string, CacheEntry>();
+
+function isValidIP2LocationData(data: unknown): data is Record<string, unknown> {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const value = data as Record<string, unknown>;
+  return !value.error && typeof value.country_code === 'string' &&
+    value.country_code !== '' && value.country_code !== '-';
+}
+
+function ipLookupHeaders(sourceName: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+    'Accept': 'application/json, text/plain, */*',
+    'Referer': 'https://jisuxiang.com/'
+  };
+  if (sourceName === 'IP2Location') {
+    const key = process.env.IP2LOCATION_API_KEY?.trim();
+    if (key) headers['Authorization'] = `Bearer ${key}`;
+  }
+  return headers;
+}
+
+async function getIP2LocationResult(ip: string, checkSelf: boolean): Promise<NextResponse> {
+  const now = Date.now();
+  const cached = ip2locationCache.get(ip);
+  const requestType = checkSelf ? 'self' : 'query';
+  if (cached && now - cached.timestamp <= 60 * 60 * 1000) {
+    return NextResponse.json({ data: cached.data, source: 'IP2Location', requestType, cached: true });
+  }
+
+  try {
+    const response = await fetch(`https://api.ip2location.io/?ip=${encodeURIComponent(ip)}`, {
+      signal: AbortSignal.timeout(5000),
+      headers: ipLookupHeaders('IP2Location'),
+      cache: 'no-store'
+    });
+    if (!response.ok) {
+      console.error(`IP2Location response status: ${response.status}`);
+      return NextResponse.json({ error: 'IP2Location 查询失败' }, { status: 502 });
+    }
+    const data: unknown = await response.json();
+    if (!isValidIP2LocationData(data)) {
+      return NextResponse.json({ error: 'IP2Location 未返回有效位置' }, { status: 502 });
+    }
+    ip2locationCache.delete(ip);
+    ip2locationCache.set(ip, { data, timestamp: Date.now() });
+    if (ip2locationCache.size > 1000) {
+      const oldest = ip2locationCache.keys().next().value;
+      if (oldest !== undefined) ip2locationCache.delete(oldest);
+    }
+    return NextResponse.json({ data, source: 'IP2Location', requestType });
+  } catch {
+    console.error('IP2Location 查询失败');
+    return NextResponse.json({ error: 'IP2Location 查询失败' }, { status: 502 });
+  }
+}
+
 /**
  * 获取客户端的真实IP地址
  */
@@ -411,7 +474,9 @@ export async function GET(request: NextRequest) {
   
   try {
     // 检查缓存
-    const { data: cachedData, needsRefresh } = getCachedIpInfo(ip);
+    const { data: cachedData, needsRefresh } = source === 'IP2Location'
+      ? { data: null, needsRefresh: true }
+      : getCachedIpInfo(ip);
     if (cachedData && !needsRefresh) {
       console.log(`从缓存中获取IP信息: ${ip}`);
       return NextResponse.json({
@@ -458,6 +523,10 @@ export async function GET(request: NextRequest) {
     }
     
     // 根据source选择单一API源或尝试所有API源
+    if (source === 'IP2Location') {
+      return await getIP2LocationResult(ip, checkSelf);
+    }
+
     const apiSources = source === 'auto' 
       ? API_SOURCES 
       : API_SOURCES.filter(s => s.name === source);
@@ -485,11 +554,7 @@ export async function GET(request: NextRequest) {
         try {
           const response = await fetch(url, { 
             signal: controller.signal,
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-              'Accept': 'application/json, text/plain, */*',
-              'Referer': 'https://jisuxiang.com/'
-            },
+            headers: ipLookupHeaders(apiSource.name),
             cache: 'no-store',  // 不使用缓存
             next: { revalidate: 0 }  // Next.js特定配置，确保不缓存
           });
@@ -507,6 +572,10 @@ export async function GET(request: NextRequest) {
             console.log(`处理API ${apiSource.name} 响应，编码: ${apiSource.encoding}`);
             const data = await handleEncodedResponse(response, apiSource);
             
+            if (apiSource.name === 'IP2Location' && !isValidIP2LocationData(data)) {
+              continue;
+            }
+
             // 额外记录API响应，方便调试
             console.log(`API ${apiSource.name} 响应成功:`, 
                       JSON.stringify(data).substring(0, 200) + 

@@ -55,7 +55,8 @@ export const ipLookupEn = {
     ipcn: 'IP.CN',
     ipapi: 'ip-api.com',
     baidu: 'Baidu IP',
-    meitu: 'Meitu IP'
+    meitu: 'Meitu IP',
+    ip2location: 'IP2Location'
   },
   console_errors: {
     pconline: 'PConline data parsing error',

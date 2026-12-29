@@ -275,6 +275,34 @@ export default function IpLookup() {
         }
       },
       supportsQuery: true
+    },
+    {
+      name: t('tools.ip_lookup.api_sources.ip2location'),
+      url: '/api/ip?ip={ip}&source=IP2Location',
+      responseParser: (data: unknown) => {
+        const response = data as ApiResponse;
+        const info = response?.data as Record<string, unknown> | undefined;
+        const unknown = t('tools.ip_lookup.unknown');
+        const text = (value: unknown): string =>
+          typeof value === 'string' && value && value !== '-' ? value : '';
+
+        const isp = text(info?.isp);
+        const asn = text(info?.asn);
+        const asName = text(info?.as);
+        const network = asName
+          ? (asn ? `${asName} (AS${asn})` : asName)
+          : (asn ? `AS${asn}` : '');
+
+        return {
+          ip: text(info?.ip) || unknown,
+          country: text(info?.country_name) || unknown,
+          region: text(info?.region_name) || unknown,
+          city: text(info?.city_name) || unknown,
+          isp: isp || network || unknown,
+          source: response?.source || 'IP2Location'
+        };
+      },
+      supportsQuery: true
     }
   ];
 

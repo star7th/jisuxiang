@@ -124,6 +124,12 @@ To add a new tool:
 2. Add tool to the configuration in `src/config/tools.ts`
 3. Add translations in `src/config/i18n/tools/[tool_code]/`
 
+## IP Lookup Configuration
+
+The IP address lookup tool queries IP2Location.io as a fallback in automatic mode, and the lookup page also requests it alongside its other sources. All requests go through the server.
+
+Set the optional `IP2LOCATION_API_KEY` environment variable to use an [IP2Location.io](https://www.ip2location.io/) API key. Without a key, the API allows up to 1,000 queries per day. For Docker, pass `-e IP2LOCATION_API_KEY=your_key` to `docker run`. Explicit IP2Location lookups are cached for one hour.
+
 ## 🌍 Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request.
