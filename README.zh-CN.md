@@ -124,6 +124,15 @@ jisuxiang/
 2. 在 `src/config/tools.ts` 中添加工具配置
 3. 在 `src/config/i18n/tools/[tool_code]/` 中添加翻译
 
+## IP 查询配置
+
+IP 地址查询工具在自动模式下会将 [IP2Location.io](https://www.ip2location.io/) 作为最后的备用数据源，查询页面也会同时请求该数据源。所有请求均由服务器发送，因此额度由全站共享。
+
+- 未设置密钥时，每天最多可查询 1,000 次，按服务器出口 IP 计数。公网访客的每次查询都会消耗一次额度，公开站点很容易用完；额度耗尽后该数据源会在几分钟内被跳过，其他数据源不受影响。
+- 可以通过可选的 `IP2LOCATION_API_KEY` 环境变量设置 IP2Location.io API 密钥（免费套餐每月 50,000 次）。注意：密钥额度同样由全站共享，任何访客的查询都会消耗它。使用 Docker 时，可在 `docker run` 中添加 `-e IP2LOCATION_API_KEY=your_key`。
+
+查询成功的结果会缓存一小时，同一 IP 在缓存有效期内重复查询不消耗额度。
+
 ## 🌍 贡献指南
 
 欢迎贡献代码！请随时提交Pull Request。
@@ -133,12 +142,6 @@ jisuxiang/
 3. 提交更改 (`git commit -m '添加某项惊人功能'`)
 4. 推送到分支 (`git push origin feature/amazing-feature`)
 5. 打开Pull Request
-
-## IP 查询配置
-
-IP 地址查询工具在自动模式下会将 IP2Location.io 作为备用数据源，查询页面也会同时请求该数据源。所有请求均由服务器发送。
-
-可以通过可选的 `IP2LOCATION_API_KEY` 环境变量设置 [IP2Location.io](https://www.ip2location.io/) API 密钥。未设置密钥时，每天最多可查询 1,000 次。使用 Docker 时，可在 `docker run` 中添加 `-e IP2LOCATION_API_KEY=your_key`。指定 IP2Location 的查询结果会缓存一小时。
 
 ## 📄 许可证
 

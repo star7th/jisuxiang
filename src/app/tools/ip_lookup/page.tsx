@@ -574,7 +574,22 @@ export default function IpLookup() {
                     
                     <div className={styles.resultItem}>
                       <span className={styles.resultLabel}>{t('tools.ip_lookup.ip_info.source')}:</span>
-                      <span className={styles.resultValue}>{ipInfo.source || t('tools.ip_lookup.unknown')}</span>
+                      <span className={styles.resultValue}>
+                        {ipInfo.source === 'IP2Location' ? (
+                          // IP2Location.io 免费/无密钥档要求注明数据来源
+                          <a
+                            href="https://www.ip2location.io/"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="underline decoration-dotted underline-offset-2 hover:opacity-80"
+                            title={t('tools.ip_lookup.attribution.ip2location')}
+                          >
+                            {t('tools.ip_lookup.attribution.ip2location')}
+                          </a>
+                        ) : (
+                          ipInfo.source || t('tools.ip_lookup.unknown')
+                        )}
+                      </span>
                     </div>
                   </div>
                 </div>

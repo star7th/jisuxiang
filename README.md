@@ -126,9 +126,12 @@ To add a new tool:
 
 ## IP Lookup Configuration
 
-The IP address lookup tool queries IP2Location.io as a fallback in automatic mode, and the lookup page also requests it alongside its other sources. All requests go through the server.
+The IP address lookup tool queries [IP2Location.io](https://www.ip2location.io/) as the last fallback in automatic mode, and the lookup page requests it in parallel with its other sources. All requests are sent from the server, so the quota is shared by the whole site.
 
-Set the optional `IP2LOCATION_API_KEY` environment variable to use an [IP2Location.io](https://www.ip2location.io/) API key. Without a key, the API allows up to 1,000 queries per day. For Docker, pass `-e IP2LOCATION_API_KEY=your_key` to `docker run`. Explicit IP2Location lookups are cached for one hour.
+- Without a key, the API allows 1,000 queries per day, counted against the server's outbound IP. Every lookup made by any visitor consumes one query, so on a public site the quota can be used up quickly; once it is exhausted the source is skipped for a few minutes and the other sources keep working.
+- Set the optional `IP2LOCATION_API_KEY` environment variable to use an IP2Location.io API key (the free plan includes 50,000 queries per month). Note that the key's quota is also shared by the whole site: every lookup from any visitor spends it. For Docker, pass `-e IP2LOCATION_API_KEY=your_key` to `docker run`.
+
+Successful lookups are cached for one hour; repeated lookups of the same IP do not consume quota.
 
 ## 🌍 Contributing
 

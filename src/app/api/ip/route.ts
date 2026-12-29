@@ -336,50 +336,99 @@ function isValidIP2LocationData(data: unknown): data is Record<string, unknown> 
     value.country_code !== '' && value.country_code !== '-';
 }
 
-function ipLookupHeaders(sourceName: string): Record<string, string> {
+// 上游明确报错（额度耗尽 / 鉴权失败等 error 响应）才算上游故障；单个 IP 查不到位置不算
+function hasIP2LocationUpstreamError(data: unknown): boolean {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  return Boolean((data as Record<string, unknown>).error);
+}
+
+// IP2Location.io 是官方开放 API，靠 key / 限额鉴权，使用诚实 UA，不伪造浏览器头和 Referer
+function ip2locationHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
+    'User-Agent': 'jisuxiang-ip-lookup/0.1 (+https://github.com/star7th/jisuxiang)',
+    'Accept': 'application/json'
+  };
+  const key = process.env.IP2LOCATION_API_KEY?.trim();
+  if (key) headers['Authorization'] = `Bearer ${key}`;
+  return headers;
+}
+
+function ipLookupHeaders(sourceName: string): Record<string, string> {
+  if (sourceName === 'IP2Location') return ip2locationHeaders();
+  return {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
     'Accept': 'application/json, text/plain, */*',
     'Referer': 'https://jisuxiang.com/'
   };
-  if (sourceName === 'IP2Location') {
-    const key = process.env.IP2LOCATION_API_KEY?.trim();
-    if (key) headers['Authorization'] = `Bearer ${key}`;
+}
+
+const IP2LOCATION_SOURCE = 'IP2Location';
+// 失败后 3 分钟内不再请求 IP2Location（额度耗尽 / 超时时避免每次查询都打上游）
+const IP2LOCATION_FAILURE_TTL_MS = 3 * 60 * 1000;
+let ip2locationFailedAt = 0;
+
+function isIP2LocationCoolingDown(): boolean {
+  return Date.now() - ip2locationFailedAt <= IP2LOCATION_FAILURE_TTL_MS;
+}
+
+function markIP2LocationFailed(): void {
+  ip2locationFailedAt = Date.now();
+}
+
+function getIP2LocationCached(ip: string): Record<string, unknown> | null {
+  const cached = ip2locationCache.get(ip);
+  if (!cached || Date.now() - cached.timestamp > 60 * 60 * 1000) return null;
+  return cached.data;
+}
+
+function setIP2LocationCache(ip: string, data: Record<string, unknown>): void {
+  // 先删再写，让 Map 的插入顺序等于最近使用顺序，便于淘汰队首
+  ip2locationCache.delete(ip);
+  ip2locationCache.set(ip, { data, timestamp: Date.now() });
+  if (ip2locationCache.size > 1000) {
+    const oldest = ip2locationCache.keys().next().value;
+    if (oldest !== undefined) ip2locationCache.delete(oldest);
   }
-  return headers;
 }
 
 async function getIP2LocationResult(ip: string, checkSelf: boolean): Promise<NextResponse> {
-  const now = Date.now();
-  const cached = ip2locationCache.get(ip);
   const requestType = checkSelf ? 'self' : 'query';
-  if (cached && now - cached.timestamp <= 60 * 60 * 1000) {
-    return NextResponse.json({ data: cached.data, source: 'IP2Location', requestType, cached: true });
+  // 先查缓存：冷却期内已缓存的成功结果仍应正常返回
+  const cachedData = getIP2LocationCached(ip);
+  if (cachedData) {
+    return NextResponse.json({ data: cachedData, source: IP2LOCATION_SOURCE, requestType, cached: true });
+  }
+  // 缓存未命中且处于冷却期：不再打上游，直接返回 503
+  if (isIP2LocationCoolingDown()) {
+    console.log('IP2Location 处于失败冷却期，跳过请求');
+    return NextResponse.json(
+      { error: 'IP2Location 暂时不可用，请稍后再试' },
+      { status: 503, headers: { 'Retry-After': String(Math.ceil(IP2LOCATION_FAILURE_TTL_MS / 1000)) } }
+    );
   }
 
   try {
     const response = await fetch(`https://api.ip2location.io/?ip=${encodeURIComponent(ip)}`, {
       signal: AbortSignal.timeout(5000),
-      headers: ipLookupHeaders('IP2Location'),
+      headers: ipLookupHeaders(IP2LOCATION_SOURCE),
       cache: 'no-store'
     });
     if (!response.ok) {
       console.error(`IP2Location response status: ${response.status}`);
+      markIP2LocationFailed();
       return NextResponse.json({ error: 'IP2Location 查询失败' }, { status: 502 });
     }
     const data: unknown = await response.json();
     if (!isValidIP2LocationData(data)) {
+      // 只有上游明确报错才进入全局冷却；单个 IP 无结果属正常情况
+      if (hasIP2LocationUpstreamError(data)) markIP2LocationFailed();
       return NextResponse.json({ error: 'IP2Location 未返回有效位置' }, { status: 502 });
     }
-    ip2locationCache.delete(ip);
-    ip2locationCache.set(ip, { data, timestamp: Date.now() });
-    if (ip2locationCache.size > 1000) {
-      const oldest = ip2locationCache.keys().next().value;
-      if (oldest !== undefined) ip2locationCache.delete(oldest);
-    }
-    return NextResponse.json({ data, source: 'IP2Location', requestType });
+    setIP2LocationCache(ip, data);
+    return NextResponse.json({ data, source: IP2LOCATION_SOURCE, requestType });
   } catch {
     console.error('IP2Location 查询失败');
+    markIP2LocationFailed();
     return NextResponse.json({ error: 'IP2Location 查询失败' }, { status: 502 });
   }
 }
@@ -474,7 +523,7 @@ export async function GET(request: NextRequest) {
   
   try {
     // 检查缓存
-    const { data: cachedData, needsRefresh } = source === 'IP2Location'
+    const { data: cachedData, needsRefresh } = source === IP2LOCATION_SOURCE
       ? { data: null, needsRefresh: true }
       : getCachedIpInfo(ip);
     if (cachedData && !needsRefresh) {
@@ -523,7 +572,7 @@ export async function GET(request: NextRequest) {
     }
     
     // 根据source选择单一API源或尝试所有API源
-    if (source === 'IP2Location') {
+    if (source === IP2LOCATION_SOURCE) {
       return await getIP2LocationResult(ip, checkSelf);
     }
 
@@ -543,8 +592,28 @@ export async function GET(request: NextRequest) {
     
     // 逐个尝试API源
     for (const apiSource of apiSources) {
+      const isIP2Location = apiSource.name === IP2LOCATION_SOURCE;
+      if (isIP2Location) {
+        // 先读缓存：冷却期内已缓存的成功结果仍应正常返回
+        const cachedIP2Location = getIP2LocationCached(ip);
+        if (cachedIP2Location) {
+          console.log(`从 IP2Location 缓存中获取IP信息: ${ip}`);
+          return NextResponse.json({
+            data: cachedIP2Location,
+            source: IP2LOCATION_SOURCE,
+            requestType: checkSelf ? 'self' : 'query',
+            cached: true
+          });
+        }
+        // 缓存未命中且处于冷却期：跳过，不再打上游
+        if (isIP2LocationCoolingDown()) {
+          console.log(`IP2Location 处于失败冷却期，跳过该源: ${ip}`);
+          continue;
+        }
+      }
+      let ip2LocationFailed = false;
       try {
-        const url = apiSource.url.replace('{ip}', ip);
+        const url = apiSource.url.replace('{ip}', isIP2Location ? encodeURIComponent(ip) : ip);
         console.log(`尝试API源: ${apiSource.name}, URL: ${url}`);
         
         const controller = new AbortController();
@@ -564,6 +633,7 @@ export async function GET(request: NextRequest) {
           
           if (!response.ok) {
             console.error(`API ${apiSource.name} 响应状态不正常: ${response.status}`);
+            ip2LocationFailed = isIP2Location;
             continue; // 尝试下一个API源
           }
           
@@ -572,7 +642,10 @@ export async function GET(request: NextRequest) {
             console.log(`处理API ${apiSource.name} 响应，编码: ${apiSource.encoding}`);
             const data = await handleEncodedResponse(response, apiSource);
             
-            if (apiSource.name === 'IP2Location' && !isValidIP2LocationData(data)) {
+            if (isIP2Location && !isValidIP2LocationData(data)) {
+              console.log('API IP2Location 返回了无效数据（额度耗尽或无结果），尝试下一个API源');
+              // 只有上游明确报错（额度/鉴权类）才进入全局冷却；单 IP 无结果不应让所有用户 3 分钟失去该源
+              ip2LocationFailed = hasIP2LocationUpstreamError(data);
               continue;
             }
 
@@ -587,8 +660,10 @@ export async function GET(request: NextRequest) {
               continue; // 尝试下一个API源
             }
             
-            // 更新缓存
-            if (data && typeof data === 'object') {
+            // 更新缓存（IP2Location 写独立缓存，保持上游原始数据，不混入通用缓存）
+            if (isIP2Location) {
+              setIP2LocationCache(ip, data as Record<string, unknown>);
+            } else if (data && typeof data === 'object') {
               updateIpCache(ip, { ...data as Record<string, unknown>, source: apiSource.name });
             } else {
               // 如果不是对象，创建一个新对象存储
@@ -605,16 +680,21 @@ export async function GET(request: NextRequest) {
             });
           } catch (parseError) {
             console.error(`API ${apiSource.name} 解析失败:`, parseError);
+            ip2LocationFailed = isIP2Location;
             continue; // 解析失败，尝试下一个API
           }
         } catch (fetchError) {
           clearTimeout(timeoutId);
           console.error(`API ${apiSource.name} 的fetch操作失败:`, fetchError);
+          ip2LocationFailed = isIP2Location;
           continue; // fetch失败，尝试下一个API
         }
       } catch (error) {
         console.error(`API ${apiSource.name} 请求过程中发生未知错误:`, error);
+        ip2LocationFailed = isIP2Location;
         // 继续尝试下一个API
+      } finally {
+        if (ip2LocationFailed) markIP2LocationFailed();
       }
     }
     

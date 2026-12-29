@@ -50,6 +50,9 @@ export const ipLookupZh = {
     query_failed: '查询失败，请稍后重试',
     copy_failed: '复制失败'
   },
+  attribution: {
+    ip2location: 'IP2Location.io'
+  },
   api_sources: {
     pconline: '太平洋电脑网',
     ipcn: 'IP.CN',

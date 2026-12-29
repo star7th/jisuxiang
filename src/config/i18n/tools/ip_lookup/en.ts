@@ -50,6 +50,9 @@ export const ipLookupEn = {
     query_failed: 'Query failed, please try again later',
     copy_failed: 'Copy failed'
   },
+  attribution: {
+    ip2location: 'IP2Location.io'
+  },
   api_sources: {
     pconline: 'PConline',
     ipcn: 'IP.CN',
